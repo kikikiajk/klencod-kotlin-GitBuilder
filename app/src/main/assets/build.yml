@@ -1,0 +1,41 @@
+name: Build APK
+on: [push, workflow_dispatch]
+permissions:
+  contents: write
+concurrency: build
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - name: Fixed signing key
+        run: |
+          if [ ! -f debug.keystore ]; then
+            keytool -genkeypair -keystore debug.keystore -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug"
+            git config user.name bot
+            git config user.email bot@users.noreply.github.com
+            git add -f debug.keystore
+            git commit -m "add signing key"
+            git push
+          fi
+          mkdir -p ~/.android && cp debug.keystore ~/.android/
+      - if: hashFiles('pubspec.yaml') != ''
+        uses: subosito/flutter-action@v2
+        with: { channel: stable }
+      - if: hashFiles('pubspec.yaml') != ''
+        run: |
+          [ -d android ] || flutter create --platforms=android --project-name app .
+          flutter build apk --debug --build-number=$GITHUB_RUN_NUMBER
+          mkdir out && cp build/app/outputs/flutter-apk/*.apk out/
+      - if: hashFiles('pubspec.yaml') == ''
+        uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.9' }
+      - if: hashFiles('pubspec.yaml') == ''
+        run: |
+          if [ -f gradlew ]; then bash gradlew assembleDebug; else gradle assembleDebug; fi
+          mkdir out && find . -path '*outputs/apk/debug/*.apk' -exec cp {} out/ \;
+      - name: Release
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: gh release create "v$GITHUB_RUN_NUMBER" out/*.apk --title "Build $GITHUB_RUN_NUMBER"
